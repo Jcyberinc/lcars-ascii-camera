@@ -22,6 +22,8 @@
 #include "picoc.h"
 #include "CameraHost.h"
 
+#include <TargetConditionals.h>
+
 extern void PlaygroundRegisterUnixLibs(Picoc *pc);
 extern void PlaygroundRegisterCameraLib(Picoc *pc);
 
@@ -82,7 +84,8 @@ static void WriteStdinFile(const char *stdinText, char *InPath, size_t InPathSiz
     }
 }
 
-/* run in the current process - the fallback when fork() is unavailable */
+/* run in the current process - the path on iOS devices (whose sandbox kills
+ * apps that spawn child processes) and the fallback when fork() is unavailable */
 static int RunInProcess(const char *vfsDir, const char *source, const char *InPath,
                         PlaygroundOutputFn onOutput, void *context,
                         int *outExitValue, char *errText, int errTextLen)
@@ -210,6 +213,12 @@ int PlaygroundRunProgram(const char *vfsDir,
 
     WriteStdinFile(stdinText, InPath, sizeof(InPath));
 
+#if !TARGET_OS_SIMULATOR
+    /* iOS device: the sandbox terminates apps that call fork(), so the
+     * interpreter runs in this process and streams output from its capture
+     * file when the program finishes. */
+    return RunInProcess(vfsDir, source, InPath, onOutput, context, outExitValue, errText, errTextLen);
+#else
     if (pipe(OutPipe) != 0)
     {
         HOST_SET_ERR("could not create pipe: %s", strerror(errno));
@@ -328,6 +337,7 @@ int PlaygroundRunProgram(const char *vfsDir,
 
     unlink(InPath);
     return 0;
+#endif
 }
 
 void PlaygroundStopProgram(void)

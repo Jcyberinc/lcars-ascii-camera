@@ -3,6 +3,8 @@
 #include <unistd.h>
 #include <limits.h>
 #include <fcntl.h>
+#include <errno.h>
+#include <TargetConditionals.h>
 #include "interpreter.h"
 
 #ifndef BUILTIN_MINI_STDLIB
@@ -68,7 +70,12 @@ void UnistdDup2(struct ParseState *Parser, struct Value *ReturnValue, struct Val
 
 void Unistd_Exit(struct ParseState *Parser, struct Value *ReturnValue, struct Value **Param, int NumArgs)
 {
+#if TARGET_OS_SIMULATOR
     _exit(Param[0]->Val->Integer);
+#else
+    /* in-process runs must not take down the whole app */
+    PlatformExit(Parser->pc, Param[0]->Val->Integer);
+#endif
 }
 
 void UnistdFchown(struct ParseState *Parser, struct Value *ReturnValue, struct Value **Param, int NumArgs)
@@ -89,7 +96,14 @@ void UnistdFdatasync(struct ParseState *Parser, struct Value *ReturnValue, struc
 
 void UnistdFork(struct ParseState *Parser, struct Value *ReturnValue, struct Value **Param, int NumArgs)
 {
+#if TARGET_OS_SIMULATOR
     ReturnValue->Val->Integer = fork();
+#else
+    /* iOS's sandbox terminates apps that create child processes; report the
+     * refusal through errno instead */
+    errno = EPERM;
+    ReturnValue->Val->Integer = -1;
+#endif
 }
 
 void UnistdFpathconf(struct ParseState *Parser, struct Value *ReturnValue, struct Value **Param, int NumArgs)
@@ -372,7 +386,13 @@ void UnistdUsleep(struct ParseState *Parser, struct Value *ReturnValue, struct V
 
 void UnistdVfork(struct ParseState *Parser, struct Value *ReturnValue, struct Value **Param, int NumArgs)
 {
+#if TARGET_OS_SIMULATOR
     ReturnValue->Val->Integer = vfork();
+#else
+    /* iOS's sandbox terminates apps that create child processes */
+    errno = EPERM;
+    ReturnValue->Val->Integer = -1;
+#endif
 }
 
 void UnistdWrite(struct ParseState *Parser, struct Value *ReturnValue, struct Value **Param, int NumArgs)
