@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleDisplayName</key>
+	<string>LCARS Camera</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -14,6 +16,10 @@
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>NSCameraUsageDescription</key>
+	<string>LCARS Camera uses the camera for live sensor-feed effects in the C playground.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>LCARS Camera saves captures from the sensor feed to your photo library.</string>
 	<key>UIDeviceFamily</key>
 	<array>
 		<integer>1</integer>
