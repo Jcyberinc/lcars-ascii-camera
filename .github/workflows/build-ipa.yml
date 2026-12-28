@@ -1,8 +1,11 @@
 name: Build IPA
 
+# Manual only for now: GitHub's free macOS arm64 hosted runners are under
+# capacity pressure ("jobs may experience longer queue times"), and every
+# push-triggered attempt sat 15 minutes in the queue and was cancelled
+# without starting. Trigger this from the Actions tab (Run workflow) when
+# you want a fresh IPA; if it queues out again, try again later.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 jobs:
