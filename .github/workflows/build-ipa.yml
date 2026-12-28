@@ -7,7 +7,9 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Intel pool: the arm64 macOS pool has been under heavy capacity
+    # constraints, cancelling jobs while they queue.
+    runs-on: macos-15-large
     steps:
       - name: Check out
         uses: actions/checkout@v4
