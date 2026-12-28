@@ -14,6 +14,20 @@ struct PlaygroundResult {
     var setupError: String?
 }
 
+enum SourceImportError: LocalizedError {
+    case unsupportedFileType
+    case invalidEncoding
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupportedFileType:
+            return "Choose a .c or .txt file."
+        case .invalidEncoding:
+            return "The selected file is not valid UTF-8 text."
+        }
+    }
+}
+
 final class PlaygroundEngine {
     static let shared = PlaygroundEngine()
 
@@ -31,13 +45,14 @@ final class PlaygroundEngine {
     ]
 
     func prepare() {
+        let sandboxAlreadyExists = FileManager.default.fileExists(atPath: vfsURL.path)
         try? FileManager.default.createDirectory(at: vfsURL, withIntermediateDirectories: true)
+
+        guard !sandboxAlreadyExists else { return }
 
         for seed in seedFiles {
             let url = vfsURL.appendingPathComponent(seed.name)
-            if !FileManager.default.fileExists(atPath: url.path) {
-                try? seed.content.write(to: url, atomically: true, encoding: .utf8)
-            }
+            try? seed.content.write(to: url, atomically: true, encoding: .utf8)
         }
     }
 
@@ -46,9 +61,10 @@ final class PlaygroundEngine {
         prepare()
     }
 
-    struct SandboxFile {
+    struct SandboxFile: Identifiable {
         let name: String
         let size: Int
+        var id: String { name }
     }
 
     func sandboxFiles() -> [SandboxFile] {
@@ -58,13 +74,115 @@ final class PlaygroundEngine {
 
         return contents
             .filter { !$0.hasPrefix(".") }
-            .map { name -> SandboxFile in
+            .compactMap { name -> SandboxFile? in
                 let url = vfsURL.appendingPathComponent(name)
-                let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-                let size = (attributes?[.size] as? Int) ?? 0
+                guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                      attributes[.type] as? FileAttributeType == .typeRegular else {
+                    return nil
+                }
+                let size = (attributes[.size] as? Int) ?? 0
                 return SandboxFile(name: name, size: size)
             }
-            .sorted { $0.name < $1.name }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    func readSandboxFile(named name: String) -> String? {
+        prepare()
+        guard let url = sandboxFileURL(named: name), isRegularFile(at: url) else { return nil }
+        return try? String(contentsOf: url, encoding: .utf8)
+    }
+
+    func writeSandboxFile(named name: String, contents: String) -> Bool {
+        prepare()
+        guard let url = sandboxFileURL(named: name), isRegularFile(at: url) else { return false }
+        do {
+            try contents.write(to: url, atomically: true, encoding: .utf8)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func createSandboxFile(named name: String, contents: String = "") -> Bool {
+        prepare()
+        guard let url = sandboxFileURL(named: name),
+              ["c", "txt"].contains(url.pathExtension.lowercased()),
+              !FileManager.default.fileExists(atPath: url.path) else {
+            return false
+        }
+        do {
+            try contents.write(to: url, atomically: true, encoding: .utf8)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func renameSandboxFile(named name: String, to newName: String) -> Bool {
+        prepare()
+        guard let source = sandboxFileURL(named: name),
+              let destination = sandboxFileURL(named: newName),
+              isRegularFile(at: source),
+              !FileManager.default.fileExists(atPath: destination.path) else {
+            return false
+        }
+        do {
+            try FileManager.default.moveItem(at: source, to: destination)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func deleteSandboxFile(named name: String) -> Bool {
+        prepare()
+        guard let url = sandboxFileURL(named: name), isRegularFile(at: url) else { return false }
+        do {
+            try FileManager.default.removeItem(at: url)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func sandboxFileURL(named name: String) -> URL? {
+        guard !name.isEmpty,
+              name != ".",
+              name != "..",
+              !name.contains("/"),
+              !name.contains("\\") else {
+            return nil
+        }
+        return vfsURL.appendingPathComponent(name, isDirectory: false)
+    }
+
+    private func isRegularFile(at url: URL) -> Bool {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return false }
+        return attributes[.type] as? FileAttributeType == .typeRegular
+    }
+
+    func importSourceFile(from sourceURL: URL) throws -> (name: String, source: String) {
+        let fileName = sourceURL.lastPathComponent
+        let fileExtension = sourceURL.pathExtension.lowercased()
+        guard fileExtension == "c" || fileExtension == "txt" else {
+            throw SourceImportError.unsupportedFileType
+        }
+
+        let accessed = sourceURL.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                sourceURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let data = try Data(contentsOf: sourceURL)
+        guard let source = String(data: data, encoding: .utf8) else {
+            throw SourceImportError.invalidEncoding
+        }
+
+        prepare()
+        try data.write(to: vfsURL.appendingPathComponent(fileName), options: .atomic)
+        return (fileName, source)
     }
 
     /// Runs a program. `onChunk` is called on the main thread with output as

@@ -9,6 +9,7 @@
 import AVFoundation
 import Combine
 import CoreImage
+import Photos
 import SwiftUI
 import UIKit
 
@@ -95,6 +96,114 @@ final class CameraFeed: NSObject, ObservableObject {
     /// Receives rendered frames on the main thread.
     var onFrame: ((CGImage) -> Void)?
 
+    private let frameLock = NSLock()
+    private var storedLatestFrame: CGImage?
+
+    var latestRenderedFrame: CGImage? {
+        frameLock.lock()
+        defer { frameLock.unlock() }
+        return storedLatestFrame
+    }
+
+    private func publishFrame(_ image: CGImage) {
+        frameLock.lock()
+        storedLatestFrame = image
+        frameLock.unlock()
+        onFrame?(image)
+    }
+
+    // MARK: user tuning
+
+    /// Live look adjustments made from the LCARS tuning console. They are
+    /// applied on top of whatever a C program sets with cam_*, so the sensor
+    /// feed can be tuned without touching the source and the values persist
+    /// between launches.
+    struct RenderTuning {
+        var brightness: Double   // -0.5 ... 0.5 offset
+        var contrast: Double     // -0.5 ... 0.5 offset from neutral
+        var density: Double      // 0.5 ... 2.0 glyph density multiplier
+        var zoom: Double         // 1.0 ... 2.5 pinch zoom multiplier
+    }
+
+    private let tuningLock = NSLock()
+    private var renderTuning = RenderTuning(brightness: 0, contrast: 0, density: 1, zoom: 1)
+
+    @Published private(set) var brightness: Double = {
+        let value = UserDefaults.standard.double(forKey: "lcars.camera.brightness")
+        return min(max(value, -0.5), 0.5)
+    }()
+    @Published private(set) var contrast: Double = {
+        let value = UserDefaults.standard.double(forKey: "lcars.camera.contrast")
+        return min(max(value, -0.5), 0.5)
+    }()
+    @Published private(set) var density: Double = {
+        let value = UserDefaults.standard.double(forKey: "lcars.camera.density")
+        return min(max(value, 0.5), 2.0)
+    }()
+    @Published private(set) var pinchZoom: Double = {
+        let value = UserDefaults.standard.double(forKey: "lcars.camera.pinchZoom")
+        return min(max(value, 1.0), 2.5)
+    }()
+
+    override init() {
+        renderTuning = RenderTuning(
+            brightness: min(max(UserDefaults.standard.double(forKey: "lcars.camera.brightness"), -0.5), 0.5),
+            contrast: min(max(UserDefaults.standard.double(forKey: "lcars.camera.contrast"), -0.5), 0.5),
+            density: min(max(UserDefaults.standard.double(forKey: "lcars.camera.density"), 0.5), 2.0),
+            zoom: min(max(UserDefaults.standard.double(forKey: "lcars.camera.pinchZoom"), 1.0), 2.5))
+        super.init()
+        renderer.tuningProvider = { [weak self] in self?.currentTuning() ?? RenderTuning(brightness: 0, contrast: 0, density: 1, zoom: 1) }
+    }
+
+    private func currentTuning() -> RenderTuning {
+        tuningLock.lock()
+        defer { tuningLock.unlock() }
+        return renderTuning
+    }
+
+    func setBrightness(_ value: Double) {
+        let clamped = min(max(value, -0.5), 0.5)
+        tuningLock.lock()
+        renderTuning.brightness = clamped
+        tuningLock.unlock()
+        brightness = clamped
+        UserDefaults.standard.set(clamped, forKey: "lcars.camera.brightness")
+    }
+
+    func setContrast(_ value: Double) {
+        let clamped = min(max(value, -0.5), 0.5)
+        tuningLock.lock()
+        renderTuning.contrast = clamped
+        tuningLock.unlock()
+        contrast = clamped
+        UserDefaults.standard.set(clamped, forKey: "lcars.camera.contrast")
+    }
+
+    func setDensity(_ value: Double) {
+        let clamped = min(max(value, 0.5), 2.0)
+        tuningLock.lock()
+        renderTuning.density = clamped
+        tuningLock.unlock()
+        density = clamped
+        UserDefaults.standard.set(clamped, forKey: "lcars.camera.density")
+    }
+
+    func setPinchZoom(_ value: Double) {
+        let clamped = min(max(value, 1.0), 2.5)
+        tuningLock.lock()
+        renderTuning.zoom = clamped
+        tuningLock.unlock()
+        pinchZoom = clamped
+        UserDefaults.standard.set(clamped, forKey: "lcars.camera.pinchZoom")
+    }
+
+    func resetTuning() {
+        setBrightness(0)
+        setContrast(0)
+        setDensity(1)
+        setPinchZoom(1)
+    }
+
     private let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "lcars.camera.session")
     private let videoQueue = DispatchQueue(label: "lcars.camera.video", qos: .userInitiated)
@@ -160,6 +269,28 @@ final class CameraFeed: NSObject, ObservableObject {
         position = (position == .back) ? .front : .back
         sessionQueue.async { [weak self] in
             self?.reconfigureInput()
+        }
+    }
+
+    // MARK: snapshot
+
+    /// Renders the currently filtered frame at screen resolution and writes
+    /// it to the photo library. The completion runs on the main thread.
+    func captureSnapshot(completion: @escaping (Bool) -> Void) {
+        let bounds = UIScreen.main.bounds
+        let scale = max(1, UIScreen.main.scale)
+
+        // The sensor pipeline is 4:3, so take the snapshot at the screen's
+        // long edge in device pixels and match the same aspect.
+        let pixelWidth = max(bounds.width, bounds.height) * scale
+        let pixelHeight = pixelWidth * 0.75
+
+        renderer.snapshot(pixelWidth: pixelWidth, pixelHeight: pixelHeight) { image in
+            guard let image else {
+                completion(false)
+                return
+            }
+            SnapshotSaver.save(image, completion: completion)
         }
     }
 
@@ -308,7 +439,7 @@ final class CameraFeed: NSObject, ObservableObject {
             let image = SimulatedFeed.shared.image(at: now)
             self.renderer.process(source: image, time: now) { [weak self] cgImage in
                 DispatchQueue.main.async {
-                    self?.onFrame?(cgImage)
+                    self?.publishFrame(cgImage)
                 }
             }
         }
@@ -352,7 +483,7 @@ extension CameraFeed: AVCaptureVideoDataOutputSampleBufferDelegate {
         let source = CIImage(cvPixelBuffer: pixelBuffer)
         renderer.process(source: source, time: now) { [weak self] cgImage in
             DispatchQueue.main.async {
-                self?.onFrame?(cgImage)
+                self?.publishFrame(cgImage)
             }
         }
     }
@@ -429,48 +560,125 @@ private struct EffectState {
 private final class FrameRenderer {
     private let context: CIContext
     private let targetSize = CGSize(width: 800, height: 600)
-    private let targetRect: CGRect
+    var tuningProvider: (() -> CameraFeed.RenderTuning)?
+
+    private let lastFrameLock = NSLock()
+    private var lastSource: CIImage?
+    private var lastTime: TimeInterval = 0
+    private let snapshotQueue = DispatchQueue(label: "lcars.camera.snapshot", qos: .userInitiated)
 
     init() {
         context = CIContext(options: [.cacheIntermediates: false])
-        targetRect = CGRect(origin: .zero, size: targetSize)
     }
 
     func process(source: CIImage, time: TimeInterval, completion: @escaping (CGImage) -> Void) {
+        remember(source: source, time: time)
+
+        if let cgImage = render(source: source, time: time, pixelSize: targetSize) {
+            completion(cgImage)
+        }
+    }
+
+    /// Re-renders the most recent source frame through the same filter
+    /// pipeline at the requested pixel size, for the snapshot control.
+    /// The completion runs on the main thread with nil when no frame has
+    /// been captured yet.
+    func snapshot(pixelWidth: CGFloat, pixelHeight: CGFloat,
+                  completion: @escaping (UIImage?) -> Void) {
+        lastFrameLock.lock()
+        let source = lastSource
+        let time = lastTime
+        lastFrameLock.unlock()
+
+        guard let source else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+
+        snapshotQueue.async { [weak self] in
+            guard let self else { return }
+            let cgImage = self.render(source: source,
+                                      time: time,
+                                      pixelSize: CGSize(width: pixelWidth, height: pixelHeight))
+            DispatchQueue.main.async {
+                completion(cgImage.map { UIImage(cgImage: $0) })
+            }
+        }
+    }
+
+    private func remember(source: CIImage, time: TimeInterval) {
+        lastFrameLock.lock()
+        lastSource = source
+        lastTime = time
+        lastFrameLock.unlock()
+    }
+
+    private func render(source: CIImage, time: TimeInterval, pixelSize: CGSize) -> CGImage? {
         var raw = CameraEffectState()
         PlaygroundCameraReadState(&raw)
         let state = EffectState(raw)
+        let tuning = tuningProvider?() ?? CameraFeed.RenderTuning(brightness: 0, contrast: 0, density: 1, zoom: 1)
 
-        let normalized = normalize(source)
-        let output = applyEffects(to: normalized, state: state, time: time)
-            .cropped(to: targetRect)
+        let targetRect = CGRect(origin: .zero, size: pixelSize)
+        let normalized = normalize(source, to: pixelSize)
+        var output = applyEffects(to: normalized, state: state, time: time, extent: targetRect)
+            .clampedToExtent()
 
-        guard let cgImage = context.createCGImage(output, from: targetRect) else { return }
+        // Pinch zoom from the LCARS tuning console, on top of cam_zoom().
+        if tuning.zoom > 1.001 {
+            output = pinchZoom(output, scale: tuning.zoom, extent: targetRect)
+        }
+
+        // Brightness / contrast tuning, after the program's own effects so
+        // the console always has the last word on exposure.
+        if tuning.brightness != 0 || tuning.contrast != 0 {
+            output = colorControls(output,
+                                   saturation: 1.0,
+                                   brightness: tuning.brightness * 0.5,
+                                   contrast: 1 + tuning.contrast)
+        }
+
+        output = output.cropped(to: targetRect)
+
+        guard let cgImage = context.createCGImage(output, from: targetRect) else { return nil }
 
         // The ASCII compositor turns the filtered frame into an LCARS glyph
         // field driven by cam_ascii()/cam_density()/cam_ramp().
         if state.asciiOn {
             let style = CameraFilter.forCameraEffect(state.filter)
             let ramp = AsciiRamp.safe(state.asciiRamp).glyphs
+            let columns = min(140, max(1, Int((Double(state.asciiColumns) * tuning.density).rounded())))
+            let rows = min(110, max(1, Int((Double(state.asciiRows) * tuning.density).rounded())))
             let frame = AsciiArtEngine.makeFrame(cgImage: cgImage,
-                                                 columns: state.asciiColumns,
-                                                 rows: state.asciiRows,
+                                                 columns: columns,
+                                                 rows: rows,
                                                  filter: style,
                                                  ramp: ramp)
-            if let asciiImage = AsciiFrameRenderer.image(frame: frame, palette: style.palette) {
-                completion(asciiImage)
-                return
+            if let asciiImage = AsciiFrameRenderer.image(frame: frame,
+                                                         palette: style.palette,
+                                                         pixelSize: pixelSize) {
+                return asciiImage
             }
         }
 
-        completion(cgImage)
+        return cgImage
+    }
+
+    // Centered scale used by the tuning console's pinch zoom.
+    private func pinchZoom(_ image: CIImage, scale: Double, extent: CGRect) -> CIImage {
+        let s = CGFloat(min(max(scale, 1.0), 2.5))
+        let scaled = image.transformed(by: CGAffineTransform(scaleX: s, y: s))
+        let tx = extent.midX * (1 - s)
+        let ty = extent.midY * (1 - s)
+        return scaled.transformed(by: CGAffineTransform(translationX: tx, y: ty))
     }
 
     // Center-crop the source to 4:3 and scale it to the working size.
-    private func normalize(_ source: CIImage) -> CIImage {
+    private func normalize(_ source: CIImage, to targetSize: CGSize) -> CIImage {
         let extent = source.extent
         guard extent.width > 1, extent.height > 1 else { return source }
 
+        let targetRect = CGRect(origin: .zero, size: targetSize)
         let targetAspect = targetSize.width / targetSize.height
         let sourceAspect = extent.width / extent.height
         let crop: CGRect
@@ -496,8 +704,7 @@ private final class FrameRenderer {
         return scaled.cropped(to: targetRect)
     }
 
-    private func applyEffects(to input: CIImage, state: EffectState, time: TimeInterval) -> CIImage {
-        let extent = targetRect
+    private func applyEffects(to input: CIImage, state: EffectState, time: TimeInterval, extent: CGRect) -> CIImage {
         var image = input.clampedToExtent()
         let intensity = min(max(state.intensity, 0), 1)
 
@@ -1027,5 +1234,36 @@ private final class SimulatedFeed {
         wave.lineWidth = 1.6
         UIColor(red: 0.45, green: 0.86, blue: 0.92, alpha: 0.62).setStroke()
         wave.stroke()
+    }
+}
+
+// MARK: - Photo library writer
+
+enum SnapshotSaver {
+    static func save(_ image: UIImage, completion: @escaping (Bool) -> Void) {
+        switch PHPhotoLibrary.authorizationStatus(for: .addOnly) {
+        case .authorized, .limited:
+            write(image, completion: completion)
+
+        case .notDetermined:
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { newStatus in
+                if newStatus == .authorized || newStatus == .limited {
+                    write(image, completion: completion)
+                } else {
+                    DispatchQueue.main.async { completion(false) }
+                }
+            }
+
+        default:
+            DispatchQueue.main.async { completion(false) }
+        }
+    }
+
+    private static func write(_ image: UIImage, completion: @escaping (Bool) -> Void) {
+        PHPhotoLibrary.shared().performChanges({
+            PHAssetChangeRequest.creationRequestForAsset(from: image)
+        }, completionHandler: { success, _ in
+            DispatchQueue.main.async { completion(success) }
+        })
     }
 }

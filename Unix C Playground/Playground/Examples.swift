@@ -156,6 +156,56 @@ enum Examples {
         }
         """),
 
+        Example(name: "Disk inventory", code: """
+        #include <stdio.h>
+        #include <string.h>
+        #include <dirent.h>
+        #include <sys/stat.h>
+
+        void inventory(char *path, int depth)
+        {
+            DIR *dir;
+            struct dirent *entry;
+            struct stat info;
+            char fullPath[512];
+            int i;
+
+            dir = opendir(path);
+            if (dir == NULL)
+                return;
+
+            while ((entry = readdir(dir)) != NULL)
+            {
+                if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+                    continue;
+
+                snprintf(fullPath, sizeof(fullPath), "%s/%s", path, entry->d_name);
+                if (stat(fullPath, &info) != 0)
+                    continue;
+
+                for (i = 0; i < depth; i++)
+                    printf("  ");
+
+                if (entry->d_type == DT_DIR || (info.st_mode & S_IFMT) == S_IFDIR)
+                {
+                    printf("%s/  [directory]\\n", entry->d_name);
+                    inventory(fullPath, depth + 1);
+                }
+                else
+                    printf("%-24s %ld bytes\\n", entry->d_name, info.st_size);
+            }
+
+            closedir(dir);
+        }
+
+        int main()
+        {
+            printf("Sandbox disk inventory\\n----------------------\\n");
+            inventory(".", 0);
+            return 0;
+        }
+        """),
+
         Example(name: "Sieve of Eratosthenes", code: """
         #include <stdio.h>
 

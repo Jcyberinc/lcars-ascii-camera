@@ -10,11 +10,74 @@
 
 #include <fcntl.h>
 #include <dirent.h>
+#include <sys/stat.h>
 #include <string.h>
 
 void PlaygroundRegisterCameraLib(Picoc *pc);
 
 #ifndef BUILTIN_MINI_STDLIB
+
+/* ---------- sys/stat.h ---------- */
+
+/* Keep this layout in sync with PlaygroundStatDefs below. */
+struct PlaygroundStat
+{
+    long st_size;
+    unsigned int st_mode;
+};
+
+static void PlaygroundCopyStat(const struct stat *Native, struct PlaygroundStat *Result)
+{
+    Result->st_size = (long)Native->st_size;
+    Result->st_mode = (unsigned int)Native->st_mode;
+}
+
+static void PlaygroundStatPath(struct ParseState *Parser, struct Value *ReturnValue, struct Value **Param, int NumArgs)
+{
+    struct stat Native;
+    int Result = stat((char *)Param[0]->Val->Pointer, &Native);
+
+    if (Result == 0)
+        PlaygroundCopyStat(&Native, (struct PlaygroundStat *)Param[1]->Val->Pointer);
+
+    ReturnValue->Val->Integer = Result;
+}
+
+static void PlaygroundFstatDescriptor(struct ParseState *Parser, struct Value *ReturnValue, struct Value **Param, int NumArgs)
+{
+    struct stat Native;
+    int Result = fstat(Param[0]->Val->Integer, &Native);
+
+    if (Result == 0)
+        PlaygroundCopyStat(&Native, (struct PlaygroundStat *)Param[1]->Val->Pointer);
+
+    ReturnValue->Val->Integer = Result;
+}
+
+static int PlaygroundSIFMTValue;
+static int PlaygroundSIFREGValue;
+static int PlaygroundSIFDIRValue;
+
+static void PlaygroundStatSetupFunc(Picoc *pc)
+{
+    PlaygroundSIFMTValue = S_IFMT;
+    PlaygroundSIFREGValue = S_IFREG;
+    PlaygroundSIFDIRValue = S_IFDIR;
+
+    VariableDefinePlatformVar(pc, NULL, "S_IFMT", &pc->IntType, (union AnyValue *)&PlaygroundSIFMTValue, FALSE);
+    VariableDefinePlatformVar(pc, NULL, "S_IFREG", &pc->IntType, (union AnyValue *)&PlaygroundSIFREGValue, FALSE);
+    VariableDefinePlatformVar(pc, NULL, "S_IFDIR", &pc->IntType, (union AnyValue *)&PlaygroundSIFDIRValue, FALSE);
+}
+
+static struct LibraryFunction PlaygroundStatFunctions[] =
+{
+    { PlaygroundStatPath,       "int stat(char *, struct stat *);" },
+    { PlaygroundFstatDescriptor,"int fstat(int, struct stat *);" },
+    { NULL,                     NULL }
+};
+
+static const char PlaygroundStatDefs[] =
+    "struct stat { long st_size; unsigned int st_mode; };";
 
 /* ---------- fcntl.h ---------- */
 
@@ -60,16 +123,48 @@ static void PlaygroundFcntlSetupFunc(Picoc *pc)
 /* ---------- dirent.h ---------- */
 
 static int PlaygroundZeroValue = 0;
+static int PlaygroundDTUnknownValue;
+static int PlaygroundDTFifoValue;
+static int PlaygroundDTCHRValue;
+static int PlaygroundDTDirValue;
+static int PlaygroundDTBLKValue;
+static int PlaygroundDTRegValue;
+static int PlaygroundDTLNKValue;
+static int PlaygroundDTSockValue;
 
 static void PlaygroundDirentSetupFunc(Picoc *pc)
 {
     if (!VariableDefined(pc, TableStrRegister(pc, "NULL")))
         VariableDefinePlatformVar(pc, NULL, "NULL", &pc->IntType, (union AnyValue *)&PlaygroundZeroValue, FALSE);
+
+    PlaygroundDTUnknownValue = DT_UNKNOWN;
+    PlaygroundDTFifoValue = DT_FIFO;
+    PlaygroundDTCHRValue = DT_CHR;
+    PlaygroundDTDirValue = DT_DIR;
+    PlaygroundDTBLKValue = DT_BLK;
+    PlaygroundDTRegValue = DT_REG;
+    PlaygroundDTLNKValue = DT_LNK;
+    PlaygroundDTSockValue = DT_SOCK;
+
+    VariableDefinePlatformVar(pc, NULL, "DT_UNKNOWN", &pc->IntType, (union AnyValue *)&PlaygroundDTUnknownValue, FALSE);
+    VariableDefinePlatformVar(pc, NULL, "DT_FIFO", &pc->IntType, (union AnyValue *)&PlaygroundDTFifoValue, FALSE);
+    VariableDefinePlatformVar(pc, NULL, "DT_CHR", &pc->IntType, (union AnyValue *)&PlaygroundDTCHRValue, FALSE);
+    VariableDefinePlatformVar(pc, NULL, "DT_DIR", &pc->IntType, (union AnyValue *)&PlaygroundDTDirValue, FALSE);
+    VariableDefinePlatformVar(pc, NULL, "DT_BLK", &pc->IntType, (union AnyValue *)&PlaygroundDTBLKValue, FALSE);
+    VariableDefinePlatformVar(pc, NULL, "DT_REG", &pc->IntType, (union AnyValue *)&PlaygroundDTRegValue, FALSE);
+    VariableDefinePlatformVar(pc, NULL, "DT_LNK", &pc->IntType, (union AnyValue *)&PlaygroundDTLNKValue, FALSE);
+    VariableDefinePlatformVar(pc, NULL, "DT_SOCK", &pc->IntType, (union AnyValue *)&PlaygroundDTSockValue, FALSE);
 }
 
 /* single-entry buffer returned by readdir(): programs read one entry at a
  * time, exactly like the classic static-buffer semantics of readdir(3) */
-static char PlaygroundDirentBuffer[1024];
+struct PlaygroundDirent
+{
+    char d_name[1024];
+    unsigned char d_type;
+};
+
+static struct PlaygroundDirent PlaygroundDirentBuffer;
 
 static void PlaygroundDirentOpendir(struct ParseState *Parser, struct Value *ReturnValue, struct Value **Param, int NumArgs)
 {
@@ -84,9 +179,10 @@ static void PlaygroundDirentReaddir(struct ParseState *Parser, struct Value *Ret
         ReturnValue->Val->Pointer = NULL;
     else
     {
-        memset(PlaygroundDirentBuffer, 0, sizeof(PlaygroundDirentBuffer));
-        strncpy(PlaygroundDirentBuffer, Entry->d_name, sizeof(PlaygroundDirentBuffer) - 1);
-        ReturnValue->Val->Pointer = PlaygroundDirentBuffer;
+        memset(&PlaygroundDirentBuffer, 0, sizeof(PlaygroundDirentBuffer));
+        strncpy(PlaygroundDirentBuffer.d_name, Entry->d_name, sizeof(PlaygroundDirentBuffer.d_name) - 1);
+        PlaygroundDirentBuffer.d_type = Entry->d_type;
+        ReturnValue->Val->Pointer = &PlaygroundDirentBuffer;
     }
 }
 
@@ -112,7 +208,7 @@ static struct LibraryFunction PlaygroundDirentFunctions[] =
 /* parsed when the header is included: the struct dirent programs see */
 static const char PlaygroundDirentDefs[] =
     "typedef struct __DIRStruct DIR; "
-    "struct dirent { char d_name[1024]; };";
+    "struct dirent { char d_name[1024]; unsigned char d_type; };";
 
 /* ---------- registration ---------- */
 
@@ -121,6 +217,7 @@ void PlaygroundRegisterUnixLibs(Picoc *pc)
     /* the DIR handle type is opaque, sized like the real DIR */
     TypeCreateOpaqueStruct(pc, NULL, TableStrRegister(pc, "__DIRStruct"), sizeof(DIR));
 
+    IncludeRegister(pc, "sys/stat.h", &PlaygroundStatSetupFunc, &PlaygroundStatFunctions[0], PlaygroundStatDefs);
     IncludeRegister(pc, "fcntl.h", &PlaygroundFcntlSetupFunc, &PlaygroundFcntlFunctions[0], NULL);
     IncludeRegister(pc, "dirent.h", &PlaygroundDirentSetupFunc, &PlaygroundDirentFunctions[0], PlaygroundDirentDefs);
 

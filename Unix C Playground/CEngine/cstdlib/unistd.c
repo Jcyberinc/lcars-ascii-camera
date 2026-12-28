@@ -4,6 +4,7 @@
 #include <limits.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <sys/stat.h>
 #include <TargetConditionals.h>
 #include "interpreter.h"
 
@@ -272,6 +273,11 @@ void UnistdReadlink(struct ParseState *Parser, struct Value *ReturnValue, struct
     ReturnValue->Val->Integer = readlink(Param[0]->Val->Pointer, Param[1]->Val->Pointer, Param[2]->Val->Integer);
 }
 
+void UnistdMkdir(struct ParseState *Parser, struct Value *ReturnValue, struct Value **Param, int NumArgs)
+{
+    ReturnValue->Val->Integer = mkdir(Param[0]->Val->Pointer, Param[1]->Val->Integer);
+}
+
 void UnistdRmdir(struct ParseState *Parser, struct Value *ReturnValue, struct Value **Param, int NumArgs)
 {
     ReturnValue->Val->Integer = rmdir(Param[0]->Val->Pointer);
@@ -476,6 +482,7 @@ struct LibraryFunction UnistdFunctions[] =
 /*    { UnistdPwrite,        "ssize_t pwrite(int, void *, size_t, off_t);" }, */
     { UnistdRead,          "ssize_t read(int, void *, size_t);" },
     { UnistdReadlink,      "int readlink(char *, char *, size_t);" },
+    { UnistdMkdir,         "int mkdir(char *, int);" },
     { UnistdRmdir,         "int rmdir(char *);" },
     { UnistdSbrk,          "void *sbrk(intptr_t);" },
     { UnistdSetgid,        "int setgid(gid_t);" },
