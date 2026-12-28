@@ -31,6 +31,16 @@ static int ParticleIonValue = ParticleIon;
 
 /* ---------- intrinsics ---------- */
 
+/* Define a FILTER_* constant only when it is not already defined. picoc keys
+ * identifiers by string pointer, so a header can be included again under a
+ * different pointer for the same name; a second setup pass must not redefine
+ * the constants (that path has no parser state and would crash). */
+static void DefineIntConstantIfUndefined(Picoc *pc, const char *name, int *storage)
+{
+    if (!VariableDefined(pc, TableStrRegister(pc, name)))
+        VariableDefinePlatformVar(pc, NULL, (char *)name, &pc->IntType, (union AnyValue *)storage, FALSE);
+}
+
 static void CameraReset(struct ParseState *Parser, struct Value *ReturnValue, struct Value **Param, int NumArgs)
 {
     PlaygroundCameraApplyFilter(CameraFilterStandard);
@@ -140,7 +150,12 @@ static struct LibraryFunction CameraFunctions[] =
 
 static void DefineIntConstant(Picoc *pc, const char *name, int *storage)
 {
-    VariableDefinePlatformVar(pc, NULL, (char *)name, &pc->IntType, (union AnyValue *)storage, FALSE);
+    /* Define only when not already defined. picoc keys identifiers by string
+     * pointer, so a header can be included again under a different pointer
+     * for the same name; a repeated setup pass must not redefine the
+     * constants (that path has no parser state and would crash). */
+    if (!VariableDefined(pc, TableStrRegister(pc, name)))
+        VariableDefinePlatformVar(pc, NULL, (char *)name, &pc->IntType, (union AnyValue *)storage, FALSE);
 }
 
 static void CameraSetupFunc(Picoc *pc)
@@ -168,8 +183,9 @@ static void CameraSetupFunc(Picoc *pc)
 
 void PlaygroundRegisterCameraLib(Picoc *pc)
 {
+    /* Register only. The setup runs when the program includes <camera.h>;
+     * pre-including it here used to define the include marker under a
+     * different string pointer than the lexer uses, which made every
+     * program's include run the setup a second time and abort the program. */
     IncludeRegister(pc, "camera.h", &CameraSetupFunc, &CameraFunctions[0], NULL);
-
-    /* Make the camera API available even when a program omits the include. */
-    IncludeFile(pc, (char *)"camera.h");
 }

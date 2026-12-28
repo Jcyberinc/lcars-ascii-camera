@@ -25,7 +25,6 @@
 #include <TargetConditionals.h>
 
 extern void PlaygroundRegisterUnixLibs(Picoc *pc);
-extern void PlaygroundRegisterCameraLib(Picoc *pc);
 
 #define PLAYGROUND_STACK_SIZE (256 * 1024)
 #define PLAYGROUND_DEFAULT_TIMEOUT 10
@@ -46,7 +45,6 @@ static int RunPicocChild(const char *source)
 
     PicocInitialise(&pc, PLAYGROUND_STACK_SIZE);
     PlaygroundRegisterUnixLibs(&pc);
-    PlaygroundRegisterCameraLib(&pc);
 
     if (PicocPlatformSetExitPoint(&pc))
     {
