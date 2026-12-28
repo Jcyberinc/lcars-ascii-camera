@@ -51,16 +51,13 @@ struct ContentView: View {
                     if isWide {
                         HStack(alignment: .top, spacing: 10) {
                             VStack(spacing: 8) {
-                                LCARSCameraPreviewPanel(feed: camera,
-                                                        status: camera.status,
-                                                        recorder: clipRecorder,
-                                                        snapshotFlash: snapshotFlash,
-                                                        pinchZoom: camera.pinchZoom,
-                                                        onFlip: { camera.switchCamera() },
-                                                        onRecordToggle: { clipRecorder.toggle(feed: camera, status: camera.status) },
-                                                        onSnapshot: captureSnapshot,
-                                                        onPinch: { camera.setPinchZoom($0) })
-                                    .aspectRatio(4 / 3, contentMode: .fit)
+                                if isCodeHidden {
+                                    cameraPreview
+                                        .frame(maxHeight: .infinity)
+                                } else {
+                                    cameraPreview
+                                        .aspectRatio(4 / 3, contentMode: .fit)
+                                }
 
                                 LCARSEffectStrip(status: camera.status)
 
@@ -98,16 +95,13 @@ struct ContentView: View {
                         }
                     } else {
                         VStack(spacing: 8) {
-                            LCARSCameraPreviewPanel(feed: camera,
-                                                    status: camera.status,
-                                                    recorder: clipRecorder,
-                                                    snapshotFlash: snapshotFlash,
-                                                    pinchZoom: camera.pinchZoom,
-                                                    onFlip: { camera.switchCamera() },
-                                                    onRecordToggle: { clipRecorder.toggle(feed: camera, status: camera.status) },
-                                                    onSnapshot: captureSnapshot,
-                                                    onPinch: { camera.setPinchZoom($0) })
-                                .frame(height: previewHeight)
+                            if isCodeHidden {
+                                cameraPreview
+                                    .frame(maxHeight: .infinity)
+                            } else {
+                                cameraPreview
+                                    .frame(height: previewHeight)
+                            }
 
                             LCARSEffectStrip(status: camera.status)
 
@@ -149,6 +143,11 @@ struct ContentView: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 6)
                 .padding(.bottom, 4)
+                // Pin the stack to the top safe edge: with the code editor
+                // hidden every row is fixed-size, and an unstretched stack
+                // would be centred in the full-screen backdrop, leaving a
+                // large black band above and below the interface.
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }
         .preferredColorScheme(.dark)
@@ -193,6 +192,24 @@ struct ContentView: View {
         } message: {
             Text(transferError)
         }
+    }
+
+    // MARK: preview
+
+    /// The sensor-feed panel, built once and framed per layout: fixed height
+    /// while the code editor is open, stretching to fill the freed space when
+    /// the editor is closed so the interface never bunches up or leaves a
+    /// large void.
+    private var cameraPreview: LCARSCameraPreviewPanel {
+        LCARSCameraPreviewPanel(feed: camera,
+                                status: camera.status,
+                                recorder: clipRecorder,
+                                snapshotFlash: snapshotFlash,
+                                pinchZoom: camera.pinchZoom,
+                                onFlip: { camera.switchCamera() },
+                                onRecordToggle: { clipRecorder.toggle(feed: camera, status: camera.status) },
+                                onSnapshot: captureSnapshot,
+                                onPinch: { camera.setPinchZoom($0) })
     }
 
     // MARK: actions

@@ -510,6 +510,17 @@ struct CameraPreviewView: UIViewRepresentable {
             uiView?.image = UIImage(cgImage: image)
         }
     }
+
+    /// UIImageView reports its image's intrinsic size (the full 800×600
+    /// rendered frame), which would blow the preview panel out to that size
+    /// and spill the HUD, particles and picture over the rest of the screen.
+    /// Always take the size SwiftUI proposes for the panel instead.
+    func sizeThatFits(_ proposal: ProposedViewSize,
+                      uiView: UIImageView,
+                      context: Context) -> CGSize? {
+        guard let width = proposal.width, let height = proposal.height else { return nil }
+        return CGSize(width: width, height: height)
+    }
 }
 
 // MARK: - Effect state & Core Image pipeline
