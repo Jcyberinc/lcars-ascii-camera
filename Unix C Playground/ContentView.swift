@@ -489,12 +489,19 @@ struct LCARSCameraPreviewPanel: View {
     var body: some View {
         GeometryReader { geo in
             let arm = max(8, min(14, geo.size.height * 0.055))
+            // The rect the feed picture, particles and HUD live in: the
+            // panel minus the LCARS elbow trim. Pinning the picture view to
+            // exactly this size keeps it from ever negotiating a size of its
+            // own with the layout system.
+            let contentWidth = max(0, geo.size.width - arm * 2)
+            let contentHeight = max(0, geo.size.height - arm * 1.6)
 
             ZStack(alignment: .topLeading) {
                 LCARSColors.background
 
                 ZStack {
                     CameraPreviewView(feed: feed)
+                        .frame(width: contentWidth, height: contentHeight)
 
                     if status.particleMode != .off {
                         ParticleFieldView(mode: status.particleMode,

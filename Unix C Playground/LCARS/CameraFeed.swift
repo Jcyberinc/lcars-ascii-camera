@@ -494,8 +494,20 @@ extension CameraFeed: AVCaptureVideoDataOutputSampleBufferDelegate {
 struct CameraPreviewView: UIViewRepresentable {
     let feed: CameraFeed
 
+    /// A plain UIImageView advertises the rendered frame's intrinsic size
+    /// (800×600) to SwiftUI, which makes the preview panel oscillate between
+    /// that size and its own — the picture then shows only as an occasional
+    /// flash over a blank, wrongly-cropped frame. Stripping the intrinsic
+    /// size keeps the view fully flexible: it is always laid out at whatever
+    /// size the panel proposes.
+    private final class FrameView: UIImageView {
+        override var intrinsicContentSize: CGSize {
+            CGSize(width: UIView.noIntrinsicMetric, height: UIView.noIntrinsicMetric)
+        }
+    }
+
     func makeUIView(context: Context) -> UIImageView {
-        let view = UIImageView()
+        let view = FrameView()
         view.contentMode = .scaleAspectFill
         view.clipsToBounds = true
         view.backgroundColor = .black
@@ -511,15 +523,14 @@ struct CameraPreviewView: UIViewRepresentable {
         }
     }
 
-    /// UIImageView reports its image's intrinsic size (the full 800×600
-    /// rendered frame), which would blow the preview panel out to that size
-    /// and spill the HUD, particles and picture over the rest of the screen.
-    /// Always take the size SwiftUI proposes for the panel instead.
+    /// Never defer to the UIKit view's own opinion of its size (which would
+    /// fall back to the frame's pixel dimensions); take the proposal, or the
+    /// size already laid out when SwiftUI probes with an unspecified one.
     func sizeThatFits(_ proposal: ProposedViewSize,
                       uiView: UIImageView,
                       context: Context) -> CGSize? {
-        guard let width = proposal.width, let height = proposal.height else { return nil }
-        return CGSize(width: width, height: height)
+        CGSize(width: proposal.width ?? uiView.bounds.width,
+               height: proposal.height ?? uiView.bounds.height)
     }
 }
 
