@@ -93,8 +93,21 @@ final class CameraStatusModel: ObservableObject {
 final class CameraFeed: NSObject, ObservableObject {
     let status = CameraStatusModel()
 
-    /// Receives rendered frames on the main thread.
-    var onFrame: ((CGImage) -> Void)?
+    /// The image view currently showing the sensor feed, attached by the
+    /// preview representable. Weak, so a recreated preview simply takes over
+    /// and a discarded one never holds the feed.
+    private weak var displayView: UIImageView?
+
+    /// Points the sensor feed at an image view. The view is seeded with the
+    /// most recent rendered frame, so a freshly created preview never opens
+    /// on a blank panel even if frame production briefly stalls. Safe to
+    /// call repeatedly; the newest attachment wins.
+    func attachDisplay(_ view: UIImageView) {
+        displayView = view
+        if view.image == nil, let latest = latestRenderedFrame {
+            view.image = UIImage(cgImage: latest)
+        }
+    }
 
     private let frameLock = NSLock()
     private var storedLatestFrame: CGImage?
@@ -109,7 +122,9 @@ final class CameraFeed: NSObject, ObservableObject {
         frameLock.lock()
         storedLatestFrame = image
         frameLock.unlock()
-        onFrame?(image)
+        DispatchQueue.main.async { [weak self] in
+            self?.displayView?.image = UIImage(cgImage: image)
+        }
     }
 
     // MARK: user tuning
@@ -511,16 +526,15 @@ struct CameraPreviewView: UIViewRepresentable {
         view.contentMode = .scaleAspectFill
         view.clipsToBounds = true
         view.backgroundColor = .black
-        feed.onFrame = { [weak view] image in
-            view?.image = UIImage(cgImage: image)
-        }
+        feed.attachDisplay(view)
         return view
     }
 
     func updateUIView(_ uiView: UIImageView, context: Context) {
-        feed.onFrame = { [weak uiView] image in
-            uiView?.image = UIImage(cgImage: image)
-        }
+        // Re-attach on every pass: SwiftUI can hand the feed to a rebuilt
+        // image view, and this keeps the newest one wired within a status
+        // poll even if an older view detached last.
+        feed.attachDisplay(uiView)
     }
 
     /// Never defer to the UIKit view's own opinion of its size (which would
