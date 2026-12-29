@@ -93,21 +93,10 @@ final class CameraStatusModel: ObservableObject {
 final class CameraFeed: NSObject, ObservableObject {
     let status = CameraStatusModel()
 
-    /// The image view currently showing the sensor feed, attached by the
-    /// preview representable. Weak, so a recreated preview simply takes over
-    /// and a discarded one never holds the feed.
-    private weak var displayView: UIImageView?
-
-    /// Points the sensor feed at an image view. The view is seeded with the
-    /// most recent rendered frame, so a freshly created preview never opens
-    /// on a blank panel even if frame production briefly stalls. Safe to
-    /// call repeatedly; the newest attachment wins.
-    func attachDisplay(_ view: UIImageView) {
-        displayView = view
-        if view.image == nil, let latest = latestRenderedFrame {
-            view.image = UIImage(cgImage: latest)
-        }
-    }
+    /// The current rendered frame. SwiftUI owns the preview's lifetime, so
+    /// publishing the frame avoids detached UIKit image views and keeps the
+    /// last good picture visible through editor/layout transitions.
+    @Published private(set) var displayedFrame: CGImage?
 
     private let frameLock = NSLock()
     private var storedLatestFrame: CGImage?
@@ -118,13 +107,18 @@ final class CameraFeed: NSObject, ObservableObject {
         return storedLatestFrame
     }
 
-    private func publishFrame(_ image: CGImage) {
+    func publishFrame(_ image: CGImage) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.publishFrame(image)
+            }
+            return
+        }
+
         frameLock.lock()
         storedLatestFrame = image
         frameLock.unlock()
-        DispatchQueue.main.async { [weak self] in
-            self?.displayView?.image = UIImage(cgImage: image)
-        }
+        displayedFrame = image
     }
 
     // MARK: user tuning
@@ -229,7 +223,9 @@ final class CameraFeed: NSObject, ObservableObject {
     private var videoOutput: AVCaptureVideoDataOutput?
     private var position: AVCaptureDevice.Position = .back
     private var hasConfiguredCamera = false
+    private let liveFrameLock = NSLock()
     private var lastLiveRender: CFTimeInterval = 0
+    private var lastLiveFrameAt: CFTimeInterval = 0
 
     private var started = false
     private var viewActive = true
@@ -237,6 +233,18 @@ final class CameraFeed: NSObject, ObservableObject {
     private let simulationLock = NSLock()
     private var simulationOn = false
     private var statusTimer: Timer?
+
+    private func setSimulationEnabled(_ enabled: Bool) {
+        simulationLock.lock()
+        simulationOn = enabled
+        simulationLock.unlock()
+    }
+
+    private func isSimulationEnabled() -> Bool {
+        simulationLock.lock()
+        defer { simulationLock.unlock() }
+        return simulationOn
+    }
 
     // MARK: lifecycle
 
@@ -256,11 +264,10 @@ final class CameraFeed: NSObject, ObservableObject {
 
     func setActive(_ active: Bool) {
         guard started else { return }
-        guard viewActive != active else { return }
         viewActive = active
 
         if active {
-            if status.isLive {
+            if status.isLive && isLiveFeedRecent() {
                 sessionQueue.async { [weak self] in
                     guard let self, !self.session.isRunning else { return }
                     self.session.startRunning()
@@ -276,6 +283,10 @@ final class CameraFeed: NSObject, ObservableObject {
             }
             stopSimulation()
             stopStatusPolling()
+            liveFrameLock.lock()
+            lastLiveFrameAt = 0
+            lastLiveRender = 0
+            liveFrameLock.unlock()
         }
     }
 
@@ -330,6 +341,28 @@ final class CameraFeed: NSObject, ObservableObject {
         var raw = CameraEffectState()
         PlaygroundCameraReadState(&raw)
         status.apply(raw)
+        checkLiveFeedLiveness()
+    }
+
+    /// Live status is sticky until the app returns to the foreground. If the
+    /// capture session stops delivering frames (interruption, configuration
+    /// change, camera switch), keep a rendered frame on screen by falling back
+    /// to the simulated feed instead of leaving the preview black. When live
+    /// frames return, `captureOutput` flips the feed back automatically.
+    private func checkLiveFeedLiveness() {
+        guard viewActive, status.isLive else { return }
+
+        if isLiveFeedRecent() {
+            stopSimulation()
+        } else {
+            startSimulation()
+        }
+    }
+
+    private func isLiveFeedRecent() -> Bool {
+        liveFrameLock.lock()
+        defer { liveFrameLock.unlock() }
+        return lastLiveFrameAt > 0 && CFAbsoluteTimeGetCurrent() - lastLiveFrameAt <= 1.0
     }
 
     // MARK: live camera
@@ -386,13 +419,21 @@ final class CameraFeed: NSObject, ObservableObject {
             self.attachCurrentCameraInput()
             self.session.commitConfiguration()
 
-            if self.videoOutput != nil {
+            if self.videoOutput != nil && self.currentInput != nil {
                 self.session.startRunning()
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.status.setDenied(true)
+                }
             }
         }
     }
 
     private func reconfigureInput() {
+        let wasRunning = session.isRunning
+        if wasRunning {
+            session.stopRunning()
+        }
         session.beginConfiguration()
         if let existing = currentInput {
             session.removeInput(existing)
@@ -400,6 +441,9 @@ final class CameraFeed: NSObject, ObservableObject {
         }
         attachCurrentCameraInput()
         session.commitConfiguration()
+        if wasRunning {
+            session.startRunning()
+        }
     }
 
     /// Must be called on `sessionQueue` inside a configuration block.
@@ -444,28 +488,20 @@ final class CameraFeed: NSObject, ObservableObject {
         let timer = DispatchSource.makeTimerSource(queue: simQueue)
         timer.schedule(deadline: .now(), repeating: .milliseconds(42), leeway: .milliseconds(4))
         timer.setEventHandler { [weak self] in
-            guard let self else { return }
-            self.simulationLock.lock()
-            let running = self.simulationOn
-            self.simulationLock.unlock()
-            guard running else { return }
+            guard let self, self.isSimulationEnabled() else { return }
 
             let now = CFAbsoluteTimeGetCurrent()
             let image = SimulatedFeed.shared.image(at: now)
             self.renderer.process(source: image, time: now) { [weak self] cgImage in
-                DispatchQueue.main.async {
-                    self?.publishFrame(cgImage)
-                }
+                self?.publishFrame(cgImage)
             }
         }
-        timer.resume()
         simulationTimer = timer
+        timer.resume()
     }
 
     private func stopSimulation() {
-        simulationLock.lock()
-        simulationOn = false
-        simulationLock.unlock()
+        setSimulationEnabled(false)
         simulationTimer?.cancel()
         simulationTimer = nil
     }
@@ -474,6 +510,13 @@ final class CameraFeed: NSObject, ObservableObject {
         stopSimulation()
         status.setLive(true)
         refreshStatus()
+    }
+
+    private func recordLiveFrame(at time: CFTimeInterval) {
+        liveFrameLock.lock()
+        lastLiveRender = time
+        lastLiveFrameAt = time
+        liveFrameLock.unlock()
     }
 }
 
@@ -486,8 +529,11 @@ extension CameraFeed: AVCaptureVideoDataOutputSampleBufferDelegate {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
 
         let now = CFAbsoluteTimeGetCurrent()
-        if now - lastLiveRender < 1.0 / 24.0 { return }
-        lastLiveRender = now
+        liveFrameLock.lock()
+        let shouldRender = now - lastLiveRender >= 1.0 / 24.0
+        liveFrameLock.unlock()
+        guard shouldRender else { return }
+        recordLiveFrame(at: now)
 
         if !status.isLive {
             DispatchQueue.main.async { [weak self] in
@@ -497,54 +543,26 @@ extension CameraFeed: AVCaptureVideoDataOutputSampleBufferDelegate {
 
         let source = CIImage(cvPixelBuffer: pixelBuffer)
         renderer.process(source: source, time: now) { [weak self] cgImage in
-            DispatchQueue.main.async {
-                self?.publishFrame(cgImage)
-            }
+            self?.publishFrame(cgImage)
         }
     }
 }
 
-// MARK: - UIKit preview
+// MARK: - SwiftUI preview
 
-struct CameraPreviewView: UIViewRepresentable {
-    let feed: CameraFeed
+struct CameraPreviewView: View {
+    @ObservedObject var feed: CameraFeed
 
-    /// A plain UIImageView advertises the rendered frame's intrinsic size
-    /// (800×600) to SwiftUI, which makes the preview panel oscillate between
-    /// that size and its own — the picture then shows only as an occasional
-    /// flash over a blank, wrongly-cropped frame. Stripping the intrinsic
-    /// size keeps the view fully flexible: it is always laid out at whatever
-    /// size the panel proposes.
-    private final class FrameView: UIImageView {
-        override var intrinsicContentSize: CGSize {
-            CGSize(width: UIView.noIntrinsicMetric, height: UIView.noIntrinsicMetric)
+    var body: some View {
+        if let frame = feed.displayedFrame {
+            Image(decorative: frame, scale: 1, orientation: .up)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+        } else {
+            Color.black
         }
-    }
-
-    func makeUIView(context: Context) -> UIImageView {
-        let view = FrameView()
-        view.contentMode = .scaleAspectFill
-        view.clipsToBounds = true
-        view.backgroundColor = .black
-        feed.attachDisplay(view)
-        return view
-    }
-
-    func updateUIView(_ uiView: UIImageView, context: Context) {
-        // Re-attach on every pass: SwiftUI can hand the feed to a rebuilt
-        // image view, and this keeps the newest one wired within a status
-        // poll even if an older view detached last.
-        feed.attachDisplay(uiView)
-    }
-
-    /// Never defer to the UIKit view's own opinion of its size (which would
-    /// fall back to the frame's pixel dimensions); take the proposal, or the
-    /// size already laid out when SwiftUI probes with an unspecified one.
-    func sizeThatFits(_ proposal: ProposedViewSize,
-                      uiView: UIImageView,
-                      context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? uiView.bounds.width,
-               height: proposal.height ?? uiView.bounds.height)
     }
 }
 
@@ -593,10 +611,12 @@ private struct EffectState {
     }
 }
 
-private final class FrameRenderer {
+final class FrameRenderer {
     private let context: CIContext
     private let targetSize = CGSize(width: 800, height: 600)
     var tuningProvider: (() -> CameraFeed.RenderTuning)?
+
+    private let renderLock = NSLock()
 
     private let lastFrameLock = NSLock()
     private var lastSource: CIImage?
@@ -610,8 +630,10 @@ private final class FrameRenderer {
     func process(source: CIImage, time: TimeInterval, completion: @escaping (CGImage) -> Void) {
         remember(source: source, time: time)
 
-        if let cgImage = render(source: source, time: time, pixelSize: targetSize) {
-            completion(cgImage)
+        autoreleasepool {
+            if let cgImage = render(source: source, time: time, pixelSize: targetSize) {
+                completion(cgImage)
+            }
         }
     }
 
@@ -650,6 +672,9 @@ private final class FrameRenderer {
     }
 
     private func render(source: CIImage, time: TimeInterval, pixelSize: CGSize) -> CGImage? {
+        renderLock.lock()
+        defer { renderLock.unlock() }
+
         var raw = CameraEffectState()
         PlaygroundCameraReadState(&raw)
         let state = EffectState(raw)
